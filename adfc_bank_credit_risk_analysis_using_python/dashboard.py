@@ -9,11 +9,14 @@ from dotenv import load_dotenv
 st.set_page_config(
     page_title="ADFC Bank Dashboard",
     page_icon="🏦",
-    layout="wide"
+    layout="wide",
+    initial_sidebar_state="expanded"
 )
 
 load_dotenv()
 
+
+# DATABASE CONNECTION AND DATA IMPORT
 
 @st.cache_data(ttl=300)
 def load_data():
@@ -55,10 +58,32 @@ except Exception as e:
 
 required_columns = {
     "customers": ["Customer_ID", "State", "Employment_Type"],
-    "credit_scores": ["Application_ID", "Credit_Score", "Credit_Check_Date", "Credit_Rating", "Previous_Loan_Defaults"],
-    "loan_applications": ["Application_ID", "Customer_ID", "Loan_Type", "Risk_Category"],
-    "loan_accounts": ["Loan_ID", "Application_ID", "Customer_ID", "Principal_Amount", "Outstanding_Principal", "Default_Flag"],
-    "repayment_history": ["Repayment_ID", "Loan_ID", "Payment_Status"]
+    "credit_scores": [
+        "Application_ID",
+        "Credit_Score",
+        "Credit_Check_Date",
+        "Credit_Rating",
+        "Previous_Loan_Defaults"
+    ],
+    "loan_applications": [
+        "Application_ID",
+        "Customer_ID",
+        "Loan_Type",
+        "Risk_Category"
+    ],
+    "loan_accounts": [
+        "Loan_ID",
+        "Application_ID",
+        "Customer_ID",
+        "Principal_Amount",
+        "Outstanding_Principal",
+        "Default_Flag"
+    ],
+    "repayment_history": [
+        "Repayment_ID",
+        "Loan_ID",
+        "Payment_Status"
+    ]
 }
 
 dataframes = {
@@ -81,7 +106,7 @@ for table, columns in required_columns.items():
         st.stop()
 
 
-# DATA CLEANING WITHOUT REMOVING IMPORTED RECORDS
+# DATA CLEANING WITHOUT DELETING IMPORTED RECORDS
 
 for df, columns in [
     (customers, ["Customer_ID", "State", "Employment_Type"]),
@@ -95,7 +120,7 @@ for df, columns in [
         df[column] = df[column].astype("string").str.strip()
 
 
-# PRESERVE BLANK CATEGORY RECORDS
+# PRESERVE BLANK CATEGORY VALUES
 
 for df, column in [
     (customers, "Employment_Type"),
@@ -127,10 +152,41 @@ credit_scores["Credit_Check_Date_Parsed"] = pd.to_datetime(
 )
 
 
+# PRESERVE COMPLETE IMPORTED DATA BEFORE APPLYING FILTERS
+
+all_customers = customers.copy()
+all_credit_scores = credit_scores.copy()
+all_loan_applications = loan_applications.copy()
+all_loan_accounts = loan_accounts.copy()
+all_repayment_history = repayment_history.copy()
+
+
+# ORIGINAL SQL ROW COUNTS
+
+original_counts = {
+    "customers": len(all_customers),
+    "loan_applications": len(all_loan_applications),
+    "loan_accounts": len(all_loan_accounts),
+    "credit_scores": len(all_credit_scores),
+    "repayment_history": len(all_repayment_history)
+}
+
+
+# ORIGINAL UNIQUE ID COUNTS
+
+original_unique_ids = {
+    "customers": all_customers["Customer_ID"].nunique(),
+    "loan_applications": all_loan_applications["Application_ID"].nunique(),
+    "loan_accounts": all_loan_accounts["Loan_ID"].nunique(),
+    "credit_scores": all_credit_scores["Application_ID"].nunique(),
+    "repayment_history": all_repayment_history["Repayment_ID"].nunique()
+}
+
+
 # LATEST CREDIT RECORD PER APPLICATION
 
-latest_credit = (
-    credit_scores
+latest_credit_all = (
+    all_credit_scores
     .sort_values(
         "Credit_Check_Date_Parsed",
         na_position="first"
@@ -141,6 +197,103 @@ latest_credit = (
     )
     .copy()
 )
+
+
+# ORIGINAL IMPORTED DATA KPI CALCULATIONS
+
+total_customers = original_unique_ids["customers"]
+total_applications = original_unique_ids["loan_applications"]
+total_loans = original_unique_ids["loan_accounts"]
+total_emi_records = original_unique_ids["repayment_history"]
+
+total_outstanding = all_loan_accounts["Outstanding_Principal"].sum(min_count=1)
+total_loan_amount = all_loan_accounts["Principal_Amount"].sum(min_count=1)
+
+average_credit_score = latest_credit_all["Credit_Score"].mean()
+
+
+# TWO DASHBOARD SLICERS
+
+st.sidebar.title("🎛️ Dashboard Filters")
+
+state_options = sorted(
+    all_customers["State"].dropna().unique().tolist()
+)
+
+risk_options = sorted(
+    all_loan_applications["Risk_Category"].dropna().unique().tolist()
+)
+
+selected_state = st.sidebar.selectbox(
+    "Select State",
+    ["All"] + state_options
+)
+
+selected_risk = st.sidebar.selectbox(
+    "Select Risk Category",
+    ["All"] + risk_options
+)
+
+
+# FILTERED DATA FOR CHARTS AND DETAILED TABLES ONLY
+
+filtered_customers = all_customers.copy()
+filtered_applications = all_loan_applications.copy()
+filtered_credit = latest_credit_all.copy()
+filtered_accounts = all_loan_accounts.copy()
+filtered_repayments = all_repayment_history.copy()
+
+
+# APPLY STATE FILTER
+
+if selected_state != "All":
+
+    filtered_customers = filtered_customers[
+        filtered_customers["State"] == selected_state
+    ].copy()
+
+
+# APPLY CUSTOMER RELATIONSHIP FILTER
+
+filtered_applications = filtered_applications[
+    filtered_applications["Customer_ID"].isin(
+        filtered_customers["Customer_ID"]
+    )
+].copy()
+
+
+# APPLY RISK CATEGORY FILTER
+
+if selected_risk != "All":
+
+    filtered_applications = filtered_applications[
+        filtered_applications["Risk_Category"] == selected_risk
+    ].copy()
+
+
+# FILTER CREDIT RECORDS
+
+selected_applications = filtered_applications["Application_ID"].dropna().unique()
+
+filtered_credit = filtered_credit[
+    filtered_credit["Application_ID"].isin(selected_applications)
+].copy()
+
+
+# FILTER LOAN ACCOUNTS
+
+filtered_accounts = filtered_accounts[
+    filtered_accounts["Application_ID"].isin(selected_applications)
+].copy()
+
+
+# FILTER REPAYMENT RECORDS
+
+filtered_repayments = filtered_repayments[
+    filtered_repayments["Loan_ID"].isin(
+        filtered_accounts["Loan_ID"]
+    )
+].copy()
 
 
 # EMI PAYMENT CLASSIFICATION
@@ -170,8 +323,8 @@ def classify_payment_status(status):
     return "Other / Review"
 
 
-repayment_history["Payment_Category"] = (
-    repayment_history["Payment_Status"].apply(classify_payment_status)
+filtered_repayments["Payment_Category"] = (
+    filtered_repayments["Payment_Status"].apply(classify_payment_status)
 )
 
 
@@ -225,23 +378,6 @@ st.subheader("Credit Risk and Financial Analytics Dashboard")
 st.divider()
 
 
-# IMPORTED RECORDS ARE USED FOR ALL KPI CALCULATIONS
-
-total_customers = len(customers)
-
-total_applications = len(loan_applications)
-
-total_loans = len(loan_accounts)
-
-total_emi_records = len(repayment_history)
-
-total_outstanding = loan_accounts["Outstanding_Principal"].sum()
-
-total_loan_amount = loan_accounts["Principal_Amount"].sum()
-
-average_credit_score = latest_credit["Credit_Score"].mean()
-
-
 # AMOUNT FORMATTING
 
 def format_amount(value):
@@ -264,20 +400,14 @@ st.header("📊 Bank Performance Overview")
 
 c1, c2, c3, c4, c5, c6, c7 = st.columns(7)
 
-c1.metric(
-    "Total Customers",
-    f"{total_customers:,}"
-)
+c1.metric("Total Customers", f"{total_customers:,}")
 
 c2.metric(
     "Total Outstanding Amount",
     format_amount(total_outstanding)
 )
 
-c3.metric(
-    "Total Applications",
-    f"{total_applications:,}"
-)
+c3.metric("Total Applications", f"{total_applications:,}")
 
 c4.metric(
     "Average Credit Score",
@@ -285,19 +415,18 @@ c4.metric(
     if pd.notna(average_credit_score) else "N/A"
 )
 
-c5.metric(
-    "Total Loans",
-    f"{total_loans:,}"
-)
+c5.metric("Total Loans", f"{total_loans:,}")
 
 c6.metric(
     "Total Loan Amount",
     format_amount(total_loan_amount)
 )
 
-c7.metric(
-    "Total EMI Records",
-    f"{total_emi_records:,}"
+c7.metric("Total EMI Records", f"{total_emi_records:,}")
+
+st.caption(
+    "KPIs show complete imported SQL data. State and Risk Category filters "
+    "apply to charts and detailed dashboard data."
 )
 
 st.divider()
@@ -310,12 +439,12 @@ st.header("📈 Credit Risk and Loan Analysis")
 left, right = st.columns(2)
 
 
-# CHART 1: RISK CATEGORY
+# CHART 1: LOAN APPLICANTS BY RISK CATEGORY
 
 with left:
 
     risk_data = (
-        loan_applications
+        filtered_applications
         .groupby("Risk_Category")
         .agg(
             Total_Applicants=("Application_ID", "nunique")
@@ -347,18 +476,20 @@ with left:
         st.plotly_chart(fig1, width="stretch")
 
     else:
-        st.info("No risk category records found.")
+        st.info("No risk category records found for the selected filters.")
 
 
-# CHART 2: PREVIOUS DEFAULTERS
+# CHART 2: RISK CLASSIFICATION OF PAST DEFAULTERS
 
 with right:
 
-    previous_default_apps = latest_credit[
-        latest_credit["Previous_Loan_Defaults"] > 0
-    ][["Application_ID", "Previous_Loan_Defaults"]]
+    previous_default_apps = filtered_credit[
+        filtered_credit["Previous_Loan_Defaults"] > 0
+    ][
+        ["Application_ID", "Previous_Loan_Defaults"]
+    ]
 
-    previous_default_data = loan_applications[
+    previous_default_data = filtered_applications[
         ["Application_ID", "Risk_Category"]
     ].merge(
         previous_default_apps,
@@ -402,22 +533,23 @@ with right:
         st.plotly_chart(fig2, width="stretch")
 
     else:
-        st.info("No previous default records found.")
+        st.info("No previous default records found for the selected filters.")
 
 
 # CHART 3: LOAN DEFAULTS BY STATE
 
 st.subheader("Loan Defaults by State")
 
-defaulted_accounts = loan_accounts[
-    loan_accounts["Default_Flag"] == 1
+defaulted_accounts = filtered_accounts[
+    filtered_accounts["Default_Flag"] == 1
 ].copy()
 
-# Avoid duplicate customer IDs multiplying loan records
-
 customer_states = (
-    customers[["Customer_ID", "State"]]
-    .drop_duplicates(subset=["Customer_ID"], keep="first")
+    filtered_customers[["Customer_ID", "State"]]
+    .drop_duplicates(
+        subset=["Customer_ID"],
+        keep="first"
+    )
 )
 
 default_state_data = defaulted_accounts.merge(
@@ -460,7 +592,7 @@ if not default_state_data.empty:
     st.plotly_chart(fig3, width="stretch")
 
 else:
-    st.info("No state-wise default records found.")
+    st.info("No state-wise default records found for the selected filters.")
 
 
 # EMPLOYMENT AND EMI ANALYSIS
@@ -470,19 +602,19 @@ st.header("💼 Employment and EMI Analysis")
 left, right = st.columns(2)
 
 
-# CHART 4: EMPLOYMENT STATUS
+# CHART 4: TOTAL LOAN AMOUNT BY EMPLOYMENT STATUS
 
 with left:
 
     customer_employment = (
-        customers[["Customer_ID", "Employment_Type"]]
+        filtered_customers[["Customer_ID", "Employment_Type"]]
         .drop_duplicates(
             subset=["Customer_ID"],
             keep="first"
         )
     )
 
-    employment_data = loan_accounts.merge(
+    employment_data = filtered_accounts.merge(
         customer_employment,
         on="Customer_ID",
         how="left",
@@ -528,7 +660,7 @@ with left:
         st.plotly_chart(fig4, width="stretch")
 
     else:
-        st.info("No employment loan data found.")
+        st.info("No employment loan data found for the selected filters.")
 
 
 # CHART 5: EMI PAYMENT DISTRIBUTION
@@ -544,7 +676,7 @@ with right:
     ]
 
     payment_data = (
-        repayment_history
+        filtered_repayments
         .groupby("Payment_Category")
         .size()
         .reindex(expected_categories, fill_value=0)
@@ -573,7 +705,7 @@ with right:
         st.plotly_chart(fig5, width="stretch")
 
     else:
-        st.info("No EMI payment records found.")
+        st.info("No EMI payment records found for the selected filters.")
 
 
 st.divider()
@@ -592,11 +724,11 @@ with st.expander("SQL Imported Records Verification"):
             "repayment_history"
         ],
         "Imported Records": [
-            len(customers),
-            len(loan_applications),
-            len(loan_accounts),
-            len(credit_scores),
-            len(repayment_history)
+            original_counts["customers"],
+            original_counts["loan_applications"],
+            original_counts["loan_accounts"],
+            original_counts["credit_scores"],
+            original_counts["repayment_history"]
         ]
     })
 
@@ -619,18 +751,18 @@ with st.expander("SQL Imported Records Verification"):
             "repayment_history"
         ],
         "Total Rows": [
-            len(customers),
-            len(loan_applications),
-            len(loan_accounts),
-            len(credit_scores),
-            len(repayment_history)
+            original_counts["customers"],
+            original_counts["loan_applications"],
+            original_counts["loan_accounts"],
+            original_counts["credit_scores"],
+            original_counts["repayment_history"]
         ],
         "Unique IDs": [
-            customers["Customer_ID"].nunique(),
-            loan_applications["Application_ID"].nunique(),
-            loan_accounts["Loan_ID"].nunique(),
-            credit_scores["Application_ID"].nunique(),
-            repayment_history["Repayment_ID"].nunique()
+            original_unique_ids["customers"],
+            original_unique_ids["loan_applications"],
+            original_unique_ids["loan_accounts"],
+            original_unique_ids["credit_scores"],
+            original_unique_ids["repayment_history"]
         ]
     })
 
@@ -646,19 +778,19 @@ with st.expander("SQL Imported Records Verification"):
 with st.expander("View Detailed Dashboard Data"):
 
     st.subheader("Customers")
-    st.dataframe(customers, width="stretch")
+    st.dataframe(filtered_customers, width="stretch")
 
     st.subheader("Loan Applications")
-    st.dataframe(loan_applications, width="stretch")
+    st.dataframe(filtered_applications, width="stretch")
 
     st.subheader("Loan Accounts")
-    st.dataframe(loan_accounts, width="stretch")
+    st.dataframe(filtered_accounts, width="stretch")
 
     st.subheader("Latest Credit Scores")
-    st.dataframe(latest_credit, width="stretch")
+    st.dataframe(filtered_credit, width="stretch")
 
     st.subheader("Repayment History")
-    st.dataframe(repayment_history, width="stretch")
+    st.dataframe(filtered_repayments, width="stretch")
 
 
 st.success("ADFC Bank Analytics Dashboard Loaded Successfully!")
